@@ -4640,7 +4640,7 @@ function mtParseLayout(rows,fname){
     const g=sub==='화학'?src.match(/^2000제\s+\d+\s+([^|]+?)\s*\|/):sub==='유기'?src.match(/^유기\d\s*\|\s*\d+\s+([^|]+?)\s*\|/):null;
     if(g)units[q]=g[1];
     if(sub==='생물'){   // 생물 출제 학교: 「동덕여대 2026학년도 2번」이면 문항별, 「22회차 원광·조선」처럼 묶여 있으면 출처만
-      const bs=String((uc>=0&&r[uc])||(oc>=0&&r[oc])||'').trim(),k=bs.match(/^(\S+?)\s*(\d{4})학년도/);
+      const bs=String((uc>=0&&r[uc])||(oc>=0&&r[oc])||'').trim(),k=bs.match(/^(\S+?)\s*(\d{4})학년도/)||bs.match(/(\S+대)\s+(\d{4})\s+\d+번/);   // 4회: 「기출N적중400제 19회차 원광대 2026 1번 · 주제」
       if(k)schools[q]=`${k[1]} ${k[2]}`;else if(bs)bioSrc.add(bs);
     }
   });
@@ -7677,7 +7677,7 @@ setInterval(()=>{if(R.on&&R.key)rvActTick();},15000);
 //  · 학생을 열면 인적사항·맥락 카드·7월 가이드·과목별 학습 기록을 편집기 옆에 띄운다.
 //  · 승인된 피드백에서 자주 쓴 문장을 골라 버튼 한 번으로 편집기에 넣는다.
 // 개인정보: 학생 데이터는 화면에만 그리고 소스·저장소에는 넣지 않는다.
-const D6={drawer:false,q:'',hmOpen:true,hmAnimAt:0,hmSort:'name',open:{card:true,guide:true,excerpt:false,cardAll:false},subj:'생물',phraseCat:null,phraseCache:null};
+const D6={drawer:false,q:'',hmOpen:true,hmAnimAt:0,hmSort:'name',open:{card:true,guide:true,excerpt:false,test:true,cardAll:false},subj:'생물',phraseCat:null,phraseCache:null};
 try{ R.on=localStorage.getItem('_vf_dash6')!=='0'; }catch(e){ R.on=true; }
 const _d6Toggle=rvToggle;
 rvToggle=function(on){ try{localStorage.setItem('_vf_dash6',on?'1':'0');}catch(e){} _d6Toggle(on); };
@@ -7794,6 +7794,20 @@ rvQueueHtml=function(){
 };
 
 // ── 4. 학생 정보 패널 ──
+// 이번 주 TEST 결과(2026-11-22 대표 지시: 프로필 원문 발췌 대신). 값은 AI에게 들어가는 분석 요약과 같은 계산(mtAnalyze).
+function d6TestHtml(d){
+  const box=x=>d6Det('test','📊 이번 주 TEST 결과',x);
+  if(mtNotConnected())return box('<div class="rv-note" style="padding:4px 2px">TEST·상담 자료 폴더를 아직 읽지 않았습니다. 위 「자료 폴더」에서 다시 읽기를 눌러 주세요.</div>');
+  const w=mtWhen(d),cut=mtWeekEnd(w),from=new Date(new Date(cut+'T12:00:00').getTime()-6*86400000).toISOString().slice(0,10);
+  const {out}=mtAnalyze(d.name,w),rows=[];
+  ['전과목','생물','화학','유기'].forEach(k=>(out[k]||[]).forEach(e=>{if(e.date>=from&&e.date<=cut)rows.push({...e,k});}));
+  const ord={전과목:0,화학:1,유기:2,생물:3};rows.sort((a,b)=>a.date.localeCompare(b.date)||ord[a.k]-ord[b.k]);
+  if(!rows.length)return box(`<div class="rv-note" style="padding:4px 2px">${mtMD(from)}~${mtMD(cut)}에 본 시험 결과가 없습니다.</div>`);
+  const pct=(a,b)=>b?Math.round(a/b*100):0;
+  return box(`<div class="rv-note" style="margin:0 0 4px">${mtMD(from)}~${mtMD(cut)} · AI 분석 요약과 같은 값</div><div class="d6-ex">${rows.map(e=>{
+    const lab=/구간/.test(e.label||'')?`└ ${e.k} 구간`:e.k==='전과목'?'전과목 모의고사 총점':`${e.k} ${esc(e.label||'TEST')}`;
+    return `<div><b>${mtMD(e.date)} ${lab}</b> ${e.score}/${e.total}(${pct(e.score,e.total)}%) · 반 평균 ${e.mean} · ${e.rank}등/${e.n}명</div>`;}).join('')}</div>`);
+}
 function d6Det(k,label,inner,extra){
   return `<details class="d6-sec" ${D6.open[k]?'open':''} ontoggle="D6.open['${k}']=this.open"><summary>${label}${extra||''}</summary>${inner}</details>`;
 }
@@ -7830,9 +7844,7 @@ function d6InfoHtml(d){
     <div class="d6-chip wide"><span>전적대</span><b>${v(info&&info.school)}</b></div>
     ${info&&info.note?`<div class="d6-chip wide"><span>메모</span><b>${esc(info.note)}</b></div>`:''}
   </div>`;
-  const ex=d6Excerpt(prof);
-  const exHtml=ex.length?d6Det('excerpt',`📄 프로필 원문 발췌 <span class="rv-note">${info?'':'(인적사항 표가 아직 없어 원문을 보여 드립니다)'}</span>`,`<div class="d6-ex">${ex.map(l=>`<div>${esc(d6Cut(l,220))}</div>`).join('')}</div>`):'';
-  if(!info&&ex.length)D6.open.excerpt=D6.open.excerpt||false;
+  const exHtml=d6TestHtml(d);
   // 맥락 카드
   const secs=d6CardSections(card);
   const main=secs.filter(([k])=>k==='지시'||k==='최근'),rest=secs.filter(([k])=>k!=='지시'&&k!=='최근');
@@ -8078,9 +8090,7 @@ d6PhraseRecHtml=function(){
     body=found.length?`<div class="d6-sug-h">🔎 「${esc(q)}」 ${found.length}건 <span class="rv-note">· Enter=첫 문장 넣기 · Esc=지우기</span></div><div class="d6-sugs d6-recs">${found.map(x=>btn(x,'')).join('')}</div>`
       :`<div class="rv-note" style="margin:4px 0 8px">「${esc(q)}」가 들어간 자주 쓰는 표현이 없습니다. 아래 「예전에 쓴 문구 찾기」로 한 번만 쓴 문장까지 찾아보세요.</div>`;
   }else{
-    const sug=d6Suggest();
-    body=`<div class="d6-sug-h">✨ 이번 주 글에 맞춘 추천 <span class="rv-note">· 학생이 쓴 내용의 주제로 골랐습니다</span></div>`+
-      (sug.length?`<div class="d6-sugs">${sug.map(x=>btn(x,x.why)).join('')}</div>`:'<div class="rv-note" style="margin:0 0 8px">추천할 문장이 없습니다(이미 초안에 들어갔거나, 2명 이상에게 쓴 문장이 아직 없음).</div>');
+    body='';
     const cat=D6.phraseCat,list=cat?(bank[cat]||[]):[];
     body+=`<details ${D6.open.cats?'open':''} ontoggle="D6.open.cats=this.open"><summary class="d6-cats-h">분류별로 더 보기</summary><div class="d6-cats">${D6_CATS.map(([k,ic,lab])=>`<button class="d6-cat${cat===k?' on':''}" onmousedown="event.preventDefault()" onclick="D6.phraseCat=D6.phraseCat==='${k}'?null:'${k}';D6.catAt=Date.now();render()">${ic} ${lab}<small>${(bank[k]||[]).length}</small></button>`).join('')}</div>`+
       (cat?(list.length?`<div class="d6-recs${Date.now()-(D6.catAt||0)<400?' anim':''}">${list.map(x=>btn(x,'')).join('')}</div>`:'<div class="rv-note" style="margin-top:6px">이 분류에서 2명 이상에게 쓴 문장이 아직 없습니다.</div>'):'')+'</details>';
