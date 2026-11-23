@@ -7751,7 +7751,7 @@ async function d6OpenKey(key){
 const _d6Top=rvTop;
 rvTop=function(){
   return _d6Top()
-    .replace('<button class="rv-btn sm" onclick="rvToggle(false)">← 기존 화면</button>','<button class="rv-btn sm" onclick="D6.drawer=true;D6.drawerAt=Date.now();render()">⚙ 관리 도구</button>')
+    .replace('<button class="rv-btn sm" onclick="rvToggle(false)">← 기존 화면</button>','<button class="rv-btn sm" onclick="downloadExcel()" title="제출 내용·최종 피드백·자동생성 피드백을 엑셀로 내려받습니다">📥 엑셀 다운로드</button> <button class="rv-btn sm" onclick="D6.drawer=true;D6.drawerAt=Date.now();render()">⚙ 관리 도구</button>')
     .replace('<b style="font-size:13px">🗂 주간 검토 <span class="rv-note">베타</span></b>','<b style="font-size:13.5px">📋 선생님 대시보드</b>');
 };
 
