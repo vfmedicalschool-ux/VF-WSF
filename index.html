@@ -5311,7 +5311,7 @@ function buildStudentForm(){
         if(d.subjects&&Object.keys(d.subjects).length) S.subjects=d.subjects;
         if(d.nw) S.nw=d.nw;
       } else if(d.name){
-        S.name=d.name;S.month=d.month||S.month;S.week=d.week||S.week;
+        S.name=d.name;if(d.month)S._mwTouched=true;S.month=d.month||S.month;S.week=d.week||S.week;
         S.subjects=d.subjects||{};S.nw=d.nw||{};
       }
     }catch(e){}
@@ -5345,6 +5345,10 @@ function buildStudentForm(){
   }
   if(S.step==="done")return`<div class="done-wrap"><div class="done-card"><div style="font-size:44px;margin-bottom:16px">✅</div><div style="font-size:18px;font-weight:700;margin-bottom:8px">제출 완료!</div><div style="font-size:13px;color:#6e6e73;line-height:1.8;margin-bottom:24px"><strong>${esc(S.name)}</strong> 학생의 ${esc(S.month)}월 ${esc(S.week)}주차<br>셀프피드백이 저장되었습니다.<br><br><span style="font-size:12px;color:#0071e3;line-height:1.9">홍성찬 선생님께서 확인 후 내일 오전 중으로<br>피드백 드릴 예정이니 조금만 기다려주세요 :)</span></div><button class="btn-ghost btn-sm" onclick="set({step:'form',subjects:{},nw:{},name:''})">새로 입력하기</button></div></div>`;
   const rosOpts=S.roster.length?`<option value="">-- 이름 선택 --</option>`+S.roster.map(n=>`<option value="${esc(n)}"${n===S.name?" selected":""}>${esc(n)}</option>`).join(""):`<option value="">명단을 먼저 등록해주세요 (선생님용)</option>`;
+  // 2026-11-23: 기본 월·주차를 고정값(11월 2주) 대신 지금 다른 학생들이 내는 주차로
+  const _ex=wsfExpectedMW();
+  if(_ex&&!S._mwTouched&&!S._draftApplied&&!S._mwAuto){S._mwAuto=true;S.month=_ex.m;S.week=_ex.w;}
+  const mwWarnHTML=_ex&&(_ex.m!==String(S.month)||_ex.w!==String(S.week))?`<div style="background:#fff0f0;border:1.5px solid #e74c3c;border-radius:12px;padding:14px 16px;display:flex;gap:10px;align-items:flex-start"><div style="font-size:22px">❗</div><div><div style="font-size:13px;font-weight:700;color:#c0392b;margin-bottom:3px">선택한 주차가 맞나요? 지금 선택: ${S.month}월 ${S.week}주</div><div style="font-size:12px;color:#c0392b;line-height:1.7">다른 학생들은 대부분 <b>${_ex.m}월 ${_ex.w}주</b>로 제출하고 있어요. 이번 주 셀프피드백이면 위에서 ${_ex.m}월 ${_ex.w}주로 바꿔 주세요.</div></div></div>`:'';
   // 이미 제출한 주차인지 확인
   const alreadySubmitted=!!S.name&&S.subs.some(s=>
     s.data.name===S.name&&
@@ -5372,11 +5376,11 @@ function buildStudentForm(){
   <div class="card"><div class="card-head">기본 정보</div>
     <div class="g3" style="margin-bottom:10px">
       <div><span class="lbl">이름</span>${isEmailMatched?`<span style="font-weight:600;font-size:14px;color:#1d1d1f;padding:4px 0;display:inline-block">${esc(S.name)}</span>`:`<select id="name-select" onchange="set({name:this.value})">${rosOpts}</select>`}</div>
-      <div><span class="lbl">월</span><select onchange="set({month:this.value})">${opt(["7","8","9","10","11","12","1"].map(m=>[m,m+"월"]),S.month)}</select></div>
-      <div><span class="lbl">주차</span><select onchange="set({week:this.value})">${opt(["1","2","3","4"].map(w=>[w,w+"주"]),S.week)}</select></div>
+      <div><span class="lbl">월</span><select onchange="set({month:this.value,_mwTouched:true})">${opt(["7","8","9","10","11","12","1"].map(m=>[m,m+"월"]),S.month)}</select></div>
+      <div><span class="lbl">주차</span><select onchange="set({week:this.value,_mwTouched:true})">${opt(["1","2","3","4"].map(w=>[w,w+"주"]),S.week)}</select></div>
     </div>
   </div>
-  ${warnHTML}
+  ${mwWarnHTML}${warnHTML}
   ${!S.name?lockHTML:`<div class="card"><div class="card-head">이번 주 피드백</div>${subsHTML}</div>
   <div class="card"><div class="card-head">📅 다음 주 목표<a href="https://cafe.daum.net/BigPictureTrinity/kZt4/1?svc=cafeapi" target="_blank" style="margin-left:10px;padding:2px 9px;font-size:10px;font-weight:600;background:#e8f5e9;color:#2e7d32;border:1px solid rgba(46,125,50,.3);border-radius:5px;cursor:pointer;line-height:1.5;text-decoration:none;display:inline-block">📋 내 주력학교 필기고사 출제 경향 확인하기</a></div>
     <div style="overflow-x:auto;margin-bottom:12px">${nwTable}</div>
@@ -5388,6 +5392,23 @@ function buildStudentForm(){
   </div>`;
 }
 
+// 2026-11-23 대표 요청: 월·주차를 잘못 골라 내는 제출 막기 + 미제출자 중 다른 주차로 낸 학생 표시
+function wsfSubsAll(){return S._rawSubs||S.subs||[];}
+function wsfExpectedMW(){   // 최근 4일 동안 다른 학생들이 가장 많이 낸 월·주차 (5건 이상일 때만)
+  const now=Date.now(),c={};
+  wsfSubsAll().forEach(s=>{const t=toDate(s.data&&s.data.submittedAt);if(t&&now-t.getTime()<4*864e5){const k=s.data.month+'-'+s.data.week;c[k]=(c[k]||0)+1;}});
+  const b=Object.entries(c).sort((a,b)=>b[1]-a[1])[0];if(!b||b[1]<5)return null;
+  const [m,w]=b[0].split('-');return {m:String(m),w:String(w)};
+}
+function wsfOtherWeekNote(n,m,w){   // 선택 주차 미제출자가 그 주차 제출 무렵(±3.5일) 다른 주차로 낸 기록
+  const same=x=>String(x.data.month)===String(m)&&String(x.data.week)===String(w);
+  const ts=wsfSubsAll().filter(x=>x.data&&same(x)).map(x=>toDate(x.data.submittedAt)).filter(Boolean).map(t=>t.getTime()).sort((a,b)=>a-b);
+  if(!ts.length)return '';
+  const mid=ts[Math.floor(ts.length/2)],lo=mid-3.5*864e5,hi=mid+3.5*864e5;
+  const hit=wsfSubsAll().filter(x=>x.data&&x.data.name===n&&!same(x)).map(x=>({x,t:toDate(x.data.submittedAt)})).filter(o=>o.t&&o.t.getTime()>=lo&&o.t.getTime()<=hi).sort((a,b)=>b.t-a.t)[0];
+  return hit?`${hit.x.data.month}월 ${hit.x.data.week}주로 제출(${hit.t.getMonth()+1}/${hit.t.getDate()})`:'';
+}
+function wsfMissChip(n,m,w,base){const o=wsfOtherWeekNote(n,m,w);return o?`<span style="${base};background:#fff3cd;color:#856404" title="이 주차 대신 다른 주차로 낸 기록이 있습니다. 선생님 화면의 월·주차 수정으로 옮길 수 있어요">${esc(n)} · ${o}</span>`:`<span style="${base}">${esc(n)}</span>`;}
 async function submitForm(){
   const _isTch=S.user&&sameEmail(S.user.email,TEACHER_EMAIL);
   const name=_isTch?(document.getElementById("name-select")?.value||S.name):(S.roster[0]||'');
@@ -5398,6 +5419,11 @@ async function submitForm(){
   document.querySelectorAll("[data-nw]").forEach(el=>{const k=el.dataset.nw;if(k)S.nw={...S.nw,[k]:el.value}});
   S.nw.다짐=pledge;
   if(!ALL_SUBS.some(s=>S.subjects[s]?.study||S.subjects[s]?.good||S.subjects[s]?.improve)){set({formError:"최소 1개 과목 이상 입력해주세요."});return}
+  {const ex=wsfExpectedMW(),msgs=[];
+   if(ex&&(ex.m!==String(S.month)||ex.w!==String(S.week)))msgs.push(`지금 다른 학생들은 대부분 ${ex.m}월 ${ex.w}주로 제출하고 있어요. 선택한 주차는 ${S.month}월 ${S.week}주예요.`);
+   const prev=wsfSubsAll().find(x=>x.data&&x.data.name===name&&String(x.data.month)===String(S.month)&&String(x.data.week)===String(S.week));
+   if(prev){const t=toDate(prev.data.submittedAt);msgs.push(`${S.month}월 ${S.week}주는 이미 제출했어요${t?`(${t.getMonth()+1}/${t.getDate()} ${t.getHours()}시 ${t.getMinutes()}분)`:''}. 지금 제출하면 그때 쓴 내용이 이번 글로 바뀌어요.`);}
+   if(msgs.length&&!confirm(msgs.join('\n\n')+`\n\n${S.month}월 ${S.week}주로 제출할까요?\n(아니면 '취소'를 누르고 위에서 월·주차를 바꿔 주세요)`))return;}
   set({submitting:true,formError:""});
   try{
     await saveSubmission({name,month:S.month,week:S.week,subjects:S.subjects,nw:S.nw});
@@ -5426,7 +5452,7 @@ function buildInstructor(){
   const submittedNames=new Set(S.subs.filter(s=>String(s.data.month)===S.checkMonth&&String(s.data.week)===S.checkWeek).map(s=>s.data.name));
   const notSubmitted=S.roster.filter(n=>!submittedNames.has(n));
   const submitted=S.roster.filter(n=>submittedNames.has(n));
-  const absentCard=S.roster.length>0?`<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:13px"><div class="card-head" style="margin-bottom:0">📊 제출 현황</div><div style="display:flex;gap:6px;align-items:center"><select style="width:auto;padding:5px 9px;font-size:12px;border-radius:7px" onchange="set({checkMonth:this.value})">${["7","8","9","10","11","12","1"].map(m=>`<option value="${m}"${m===S.checkMonth?" selected":""}>${m}월</option>`).join("")}</select><select style="width:auto;padding:5px 9px;font-size:12px;border-radius:7px" onchange="set({checkWeek:this.value})">${["1","2","3","4"].map(w=>`<option value="${w}"${w===S.checkWeek?" selected":""}>${w}주</option>`).join("")}</select></div></div><div style="display:flex;gap:8px;margin-bottom:${notSubmitted.length>0?12:0}px"><div style="flex:1;background:#e8f9ed;border-radius:10px;padding:11px;text-align:center"><div style="font-size:22px;font-weight:700;color:#1a7a3a">${submitted.length}</div><div style="font-size:11px;color:#2e8b57;margin-top:2px">제출 완료</div></div><div style="flex:1;background:${notSubmitted.length>0?"#fff5f5":"#f5f5f7"};border-radius:10px;padding:11px;text-align:center"><div style="font-size:22px;font-weight:700;color:${notSubmitted.length>0?"#c0392b":"#aeaeb2"}">${notSubmitted.length}</div><div style="font-size:11px;color:${notSubmitted.length>0?"#c0392b":"#aeaeb2"};margin-top:2px">미제출</div></div><div style="flex:1;background:#f0f0f2;border-radius:10px;padding:11px;text-align:center"><div style="font-size:22px;font-weight:700;color:#3a3a3c">${S.roster.length}</div><div style="font-size:11px;color:#6e6e73;margin-top:2px">전체</div></div></div>${notSubmitted.length>0?`<div style="background:#fff5f5;border-radius:10px;padding:11px 14px"><div style="font-size:11px;font-weight:600;color:#c0392b;margin-bottom:8px">⚠️ 미제출자 (${notSubmitted.length}명)</div><div style="display:flex;flex-wrap:wrap;gap:5px">${notSubmitted.map(n=>`<span style="background:#fde8e8;color:#c0392b;border-radius:20px;padding:3px 11px;font-size:12px;font-weight:500">${esc(n)}</span>`).join("")}</div></div>`:`<div style="background:#e8f9ed;border-radius:10px;padding:10px 14px;text-align:center;font-size:12px;color:#1a7a3a;font-weight:600">🎉 ${S.checkMonth}월 ${S.checkWeek}주차 전원 제출 완료!</div>`}</div>`:"";
+  const absentCard=S.roster.length>0?`<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:13px"><div class="card-head" style="margin-bottom:0">📊 제출 현황</div><div style="display:flex;gap:6px;align-items:center"><select style="width:auto;padding:5px 9px;font-size:12px;border-radius:7px" onchange="set({checkMonth:this.value})">${["7","8","9","10","11","12","1"].map(m=>`<option value="${m}"${m===S.checkMonth?" selected":""}>${m}월</option>`).join("")}</select><select style="width:auto;padding:5px 9px;font-size:12px;border-radius:7px" onchange="set({checkWeek:this.value})">${["1","2","3","4"].map(w=>`<option value="${w}"${w===S.checkWeek?" selected":""}>${w}주</option>`).join("")}</select></div></div><div style="display:flex;gap:8px;margin-bottom:${notSubmitted.length>0?12:0}px"><div style="flex:1;background:#e8f9ed;border-radius:10px;padding:11px;text-align:center"><div style="font-size:22px;font-weight:700;color:#1a7a3a">${submitted.length}</div><div style="font-size:11px;color:#2e8b57;margin-top:2px">제출 완료</div></div><div style="flex:1;background:${notSubmitted.length>0?"#fff5f5":"#f5f5f7"};border-radius:10px;padding:11px;text-align:center"><div style="font-size:22px;font-weight:700;color:${notSubmitted.length>0?"#c0392b":"#aeaeb2"}">${notSubmitted.length}</div><div style="font-size:11px;color:${notSubmitted.length>0?"#c0392b":"#aeaeb2"};margin-top:2px">미제출</div></div><div style="flex:1;background:#f0f0f2;border-radius:10px;padding:11px;text-align:center"><div style="font-size:22px;font-weight:700;color:#3a3a3c">${S.roster.length}</div><div style="font-size:11px;color:#6e6e73;margin-top:2px">전체</div></div></div>${notSubmitted.length>0?`<div style="background:#fff5f5;border-radius:10px;padding:11px 14px"><div style="font-size:11px;font-weight:600;color:#c0392b;margin-bottom:8px">⚠️ 미제출자 (${notSubmitted.length}명)</div><div style="display:flex;flex-wrap:wrap;gap:5px">${notSubmitted.map(n=>wsfMissChip(n,S.checkMonth,S.checkWeek,'background:#fde8e8;color:#c0392b;border-radius:20px;padding:3px 11px;font-size:12px;font-weight:500')).join("")}</div></div>`:`<div style="background:#e8f9ed;border-radius:10px;padding:10px 14px;text-align:center;font-size:12px;color:#1a7a3a;font-weight:600">🎉 ${S.checkMonth}월 ${S.checkWeek}주차 전원 제출 완료!</div>`}</div>`:"";
 
   // ── 학생 프로필 상태 (강사 전용) ──
   const pCnt=Object.keys(STUDENT_PROFILE||{}).length, eCnt=Object.keys(STUDENT_ENNEAGRAM||{}).length;
@@ -7379,7 +7405,7 @@ function rvTop(){
     <div class="rv-prog" title="승인 ${st.ok}/${st.total}"><i style="width:${pct}%"></i></div>
     <span style="font-size:12px;font-weight:700">${st.ok}/${st.total} 승인</span>
     <span class="rv-pill rv-s-sub">제출됨 ${st.sub}</span><span class="rv-pill rv-s-wip">검토 중 ${st.wip}</span>${st.re?`<span class="rv-pill rv-s-re">재승인 필요 ${st.re}</span>`:''}
-    <span class="rv-note" title="${esc(st.missing.join(', '))}">명단 ${st.roster}명 중 미제출 ${st.missing.length}명</span>
+    <span class="rv-note" title="${esc(st.missing.map(n=>{const o=wsfOtherWeekNote(n,R.fm,R.fw);return o?n+'('+o+')':n;}).join(', '))}">명단 ${st.roster}명 중 미제출 ${st.missing.length}명${(()=>{const k=st.missing.filter(n=>wsfOtherWeekNote(n,R.fm,R.fw)).length;return k?` <b style="color:#856404">(다른 주차로 낸 ${k}명)</b>`:'';})()}</span>
     <button class="rv-btn sm" onclick="rvBatchPlan()" ${b&&b.running?'disabled':''}>📦 미승인 검토 자료 일괄 준비</button>${batchHtml}
     <button class="rv-btn sm pri" onclick="rvGenPlan()" ${R.gen&&R.gen.running?'disabled':''}>🤖 미승인 초안 일괄 생성 (10명씩)</button>${R.gen?`<span class="rv-pill ${R.gen.running?'rv-s-wip':'rv-s-ok'}">초안 ${R.gen.done}/${R.gen.total}${R.gen.failed.length?' · 실패 '+R.gen.failed.length:''}</span>${R.gen.running?`<button class="rv-btn sm" onclick="rvGenStop()">중단</button>`:(R.gen.failed.length?`<button class="rv-btn sm warn" onclick="rvGenStart(null,true)">실패만 재시도</button>`:'')}`:''}
     ${mtNotConnected()?`<span class="rv-pill rv-s-re">TEST·상담 자료 미연결</span><button class="rv-btn sm" onclick="${MT.needPerm?'mtReconnect()':'mtConnect()'}">📂 ${MT.needPerm?'다시 연결':'자료 폴더 연결'}</button>`:''}
@@ -7790,7 +7816,7 @@ rvQueueHtml=function(){
     <div class="d6-qhead">${R.fm}월 ${R.fw}주 · ${q.length}명${D6.q?` <button class="rv-btn sm" onclick="D6.q='';render()">검색 지우기</button>`:''}</div>
     ${q.length?`<div class="d6-qgrid">${q.map(chip).join('')}</div>`:`<div class="rv-note" style="padding:8px">${rvWeekItems().length?'조건에 맞는 학생이 없습니다.':'이 주차에 제출이 없습니다.'}</div>`}
     <div class="d6-qlegend"><span class="st-sub"><i></i>제출</span><span class="st-wip"><i></i>검토 중</span><span class="st-re"><i></i>재승인</span><span class="st-ok"><i></i>승인</span></div>
-    ${miss.length?`<div class="d6-miss"><b>미제출 ${miss.length}명</b><div>${miss.map(n=>`<span>${esc(n)}</span>`).join('')}</div></div>`:''}
+    ${miss.length?`<div class="d6-miss"><b>미제출 ${miss.length}명</b><div>${miss.map(n=>wsfMissChip(n,R.fm,R.fw,'')).join('')}</div></div>`:''}
   </div>`;
 };
 
