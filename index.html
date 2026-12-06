@@ -5237,7 +5237,7 @@ function mtEvidenceCard(item){
 }
 
 async function callClaude(prompt,apiKey){
-  const res=await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"Content-Type":"application/json","x-api-key":apiKey,"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},body:JSON.stringify({model:"claude-sonnet-4-5",max_tokens:6000,messages:[{role:"user",content:prompt}]})});
+  const res=await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"Content-Type":"application/json","x-api-key":apiKey,"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},body:JSON.stringify({model:"claude-sonnet-5-5",max_tokens:6000,messages:[{role:"user",content:prompt}]})});
   const data=await res.json();const text=(data.content||[]).map(b=>b.text||"").join("");if(!text)throw new Error(data.error?.message||"API 오류");return text;
 }
 
@@ -6444,7 +6444,7 @@ function getRandTips(subj,month,week){
 //    hallucinationCheck, quoteWarnings, trustWarnings, keepRatio, editMinutes, isLocked
 // ══════════════════════════════════════════════════════════════════════
 const RV_FLAG_KEY='_vf_review_ui';
-const RV_MODEL='claude-sonnet-4-5';          // 기존 callClaude()와 동일한 모델·경로 사용
+const RV_MODEL='claude-sonnet-5-5';          // 기존 callClaude()와 동일한 모델·경로 사용(sonnet-4-5는 2026-11-30 종료)
 const RV_PREP_VER=1;                          // 검토 준비 결과 형식 버전
 const RV_DECISION_MARK='<<<판단필요>>>';       // 이 표시 아래는 학생 본문에서 분리된다
 const RV_STATUSES=['실행 확인','일부 확인','미실행 명시','확인 못함'];
