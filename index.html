@@ -5915,7 +5915,9 @@ async function generateFeedback(){
     await mtReady();
     try{await mtEnsureConsult(S.sel.key,S.sel.data);}catch(e){console.warn('상담 요약 실패:',e.message);}
     await srEnsure(S.sel.data.name);
-    const result=await callClaude(buildPrompt({...S.sel.data,trait,school,prevRecord:S.prevData,prevRecord2:S.prevData2,teacherNote:liveNote}),S.apiKey);
+    const mkP=n=>buildPrompt({...S.sel.data,trait,school,prevRecord:S.prevData,prevRecord2:S.prevData2,teacherNote:n});
+    let result=await callClaude(mkP(liveNote),S.apiKey);
+    result=await rvRedoIfRepeat(S.sel.key,result,S.sel.data,S.prevData,S.prevData2,n=>callClaude(mkP([liveNote,n].filter(x=>String(x).trim()).join('\n\n')),S.apiKey));
     // 최초 생성 시에만 AI 원본 + 생성시각 저장 (재생성해도 덮어쓰지 않음)
     // 2026-10-24: AI 원본은 학생들이 읽는 submissions가 아니라 선생님 전용 reviews/{key}에 저장한다.
     //   submissions에는 생성 시각(generatedAt)만 남긴다 (소요시간 측정용, 내용 없음).
@@ -6510,7 +6512,7 @@ const R={
   judg:{},                   // key → {핵심,...} (편집 중 값)
   local:{},                  // key → {judgment, followOverride} (권한 없을 때 보관)
   pending:{},                // key → 다른 학생 보는 중 끝난 AI 초안
-  checks:{},aiChecks:{},
+  checks:{},aiChecks:{},avoid:{},repInfo:{},   // avoid: key → 다시 쓰지 말 문장(되풀이 검사), repInfo: key → 자동 재생성 기록
   batch:null,
   tab:'src',focusSrc:null,reapprove:false,dec:{},noteOpen:false,
   act:{key:null,since:null,acc:0}
@@ -6736,6 +6738,40 @@ function rvFocusSrc(id,quote){R.focusSrc={id,quote};R.tab='src';render();}
 
 // ── 규칙 기반 추출 (API 없이도 동작) ──
 function rvSplitSents(t){return String(t||'').split(/\n+|(?<=[.!?。])\s+/).map(x=>x.trim()).filter(Boolean);}
+// ── 지난주 되풀이 검사 (2026-12-13 사고: 지난주 승인 피드백의 답변을 이번 주 일처럼 다시 씀) ──
+// copy: 지난 승인 피드백(직전·2주 전) 문장과 거의 같고(3글자 조각 dice≥0.55) 이번 주 제출에 근거가 없음(<0.3)
+// quote: 「~다고 했으니」처럼 학생 말을 옮겼는데 이번 주 제출엔 없고(<0.2) 지난주 제출에 있음(≥0.35)
+// 「저번주에 ~라고 했는데」처럼 시점을 밝힌 문장은 허용된 인용이라 뺀다.
+// 승인본 880쌍 실측: copy 7개 이상 19%, quote 1개 이상 1.3%. 사고 사례는 copy 7·quote 1.
+const RV_REP_PAST=/저번\s*주|지난\s*주|지난번|지난\s*피드백|지지난|\d+\s*월\s*\d+\s*주|전에\s*(말|얘기|이야기)|예전/;
+const RV_REP_QV=/했는데|했다고|하셨는데|했네요|했었는데|라고\s*했|다고\s*했|했으니|하셨으니|주셨/;
+const RV_REP_REGEN=7;
+function rvRepeatCheck(text,cur,p1,p2){
+  const G=x=>_gram(_hnorm(x));
+  const dice=(a,b)=>{if(!a.size||!b.size)return 0;let h=0;a.forEach(x=>{if(b.has(x))h++;});return 2*h/(a.size+b.size);};
+  const cont=(a,b)=>{if(!a.size)return 0;let h=0;a.forEach(x=>{if(b.has(x))h++;});return h/a.size;};
+  const ss=t=>rvSplitSents(t).filter(x=>_hnorm(x).length>=20);
+  const out={copy:[],quote:[]};if(!cur||!String(text||'').trim())return out;
+  const cg=G(_studentText(cur)),pg=p1?G(_studentText(p1)):new Set();
+  const wk=d=>`${d.month}월 ${d.week}주`;
+  const F=[p1,p2].filter(d=>d&&d.feedbackApproved&&d.generatedFeedback).flatMap(d=>ss(d.generatedFeedback).map(x=>({s:x,g:G(x),wk:wk(d)})));
+  const P=p1?ss(_studentText(p1)).map(x=>({s:x,g:G(x)})):[];
+  ss(text).forEach(s=>{
+    if(RV_REP_PAST.test(s))return;
+    const g=G(s),sup=cont(g,cg);
+    let b=null,bd=0;F.forEach(f=>{const v=dice(g,f.g);if(v>bd){bd=v;b=f;}});
+    if(b&&bd>=0.55&&sup<0.3)out.copy.push({s,prev:b.s,wk:b.wk,score:bd});
+    if(p1&&RV_REP_QV.test(s)&&sup<0.2&&cont(g,pg)>=0.35){let q=null,qs=0;P.forEach(x=>{const v=cont(g,x.g);if(v>qs){qs=v;q=x;}});out.quote.push({s,prev:q?q.s:'',wk:wk(p1)});}
+  });
+  return out;
+}
+function rvRepeatNeedsRedo(r){return !!(r&&(r.quote.length||r.copy.length>=RV_REP_REGEN));}
+function rvRepeatNote(list){
+  if(!list||!list.length)return '';
+  return `[지난주 되풀이 — 아래 문장은 지난주 피드백·제출을 거의 그대로 옮긴 것이라 이번 주 제출에 근거가 없습니다]\n`
+    +list.map(x=>`- "${String(x.s).slice(0,160)}"`).join('\n')
+    +`\n→ 이 문장들을 그대로 쓰지 마세요. 지난주 학생 질문에 다시 답하거나 지난주 상황을 이번 주 일처럼 쓰지 마세요.\n→ 같은 지시를 이어 가야 하면 "저번주에 ~라고 했는데 이번주엔 어땠나요?"처럼 확인하는 문장으로 바꾸고, 아니면 빼세요. 이번 주 제출에 있는 내용으로 채우세요.`;
+}
 const RV_Q_RX=/[?？]|궁금|여쭤|알고\s*싶|될까요|할까요|좋을까요|맞을까요|건가요|인가요|맞나요|되나요|있나요|하나요|을까요|ㄹ까요|조언\s*부탁/;
 function rvLocalQuestions(src){
   const out=[];
@@ -6949,6 +6985,17 @@ function rvGenPlan(){
   if(!t.length){rvMsg('info','이 주차에 새로 만들 초안이 없습니다. 초안이 있거나 승인된 학생은 건너뜁니다.');return render();}
   R.modal={type:'gen',keys:t.slice(0,RV_GEN_SIZE).map(s=>s.key),left:Math.max(0,t.length-RV_GEN_SIZE)};render();
 }
+// 초안이 지난주를 되풀이하면 한 번만 다시 만든다. 두 번째 결과를 쓰고, 전후 개수를 남긴다.
+async function rvRedoIfRepeat(key,raw,cur,p1,p2,again){
+  try{
+    const r=rvRepeatCheck(rvSplitDecision(raw).body,cur,p1,p2);
+    if(!rvRepeatNeedsRedo(r))return raw;
+    const raw2=await again(rvRepeatNote([...r.quote,...r.copy]));
+    const r2=rvRepeatCheck(rvSplitDecision(raw2).body,cur,p1,p2);
+    R.repInfo[key]={at:Date.now(),before:r.copy.length+r.quote.length,after:r2.copy.length+r2.quote.length};
+    return raw2;
+  }catch(e){console.warn('되풀이 재생성 실패 — 첫 결과를 씁니다:',e.message);return raw;}
+}
 async function rvGenOne(key){
   const item=rvSub(key);if(!item)throw new Error('제출을 찾을 수 없습니다');
   const sig=rvStudentSig(item.data);
@@ -6958,7 +7005,10 @@ async function rvGenOne(key){
   try{await mtEnsureConsult(key,item.data);}catch(e){console.warn('상담 요약 실패:',e.message);}
   const note=[item.data.teacherNote,rvExtraInstruction(key,rvFreshPrep(key))].filter(x=>String(x||'').trim()).join('\n\n');
   const dataSig=mtDataSig(item.data);
-  await srEnsure(item.data.name);const raw=await rvCallAI(buildPrompt({...item.data,trait:info.trait||'',school:info.school||'',prevRecord:pl[0]||null,prevRecord2:pl[1]||null,teacherNote:note}),6000,150000);
+  await srEnsure(item.data.name);
+  const mkP=n=>buildPrompt({...item.data,trait:info.trait||'',school:info.school||'',prevRecord:pl[0]||null,prevRecord2:pl[1]||null,teacherNote:n});
+  let raw=await rvCallAI(mkP(note),6000,150000);
+  raw=await rvRedoIfRepeat(key,raw,item.data,pl[0]||null,pl[1]||null,n=>rvCallAI(mkP([note,n].join('\n\n')),6000,150000));
   const {body,decisions}=rvSplitDecision(raw);
   const ref=rvRef(key);
   const at=Date.now();
@@ -7021,6 +7071,7 @@ function rvExtraInstruction(key,prep){
     const ds=prep.teacherDirectives.map(d=>`- ${d.directive} → ${d.status}`);
     if(ds.length)parts.push(`[지난주 선생님 지시의 이번 주 실행 여부 (확인 못함 = 학생이 언급하지 않음. 미실행으로 단정하지 마세요)]\n${ds.join('\n')}`);
   }
+  if(R.avoid[key]&&R.avoid[key].length)parts.push(rvRepeatNote(R.avoid[key]));
   parts.push(`[작성 원칙 — 추가]
 - 학생이 적은 내용을 길게 되풀이하지 말고, 중요한 변화와 다음 행동에 분량을 집중합니다.
 - 과목마다 길이를 똑같이 맞추지 않습니다. 문제없는 과목은 짧게 확인, 중요한 과목은 충분히 설명합니다.
@@ -7054,7 +7105,10 @@ async function rvDraft(){
     await mtReady();
   try{await mtEnsureConsult(key,item.data);}catch(e){console.warn('상담 요약 실패:',e.message);}
     const dataSig=mtDataSig(item.data);
-    await srEnsure(item.data.name);const raw=await rvCallAI(buildPrompt({...item.data,trait:info.trait||'',school:info.school||'',prevRecord:prev1,prevRecord2:prev2,teacherNote:note}),6000,150000);
+    await srEnsure(item.data.name);
+    const mkP=n=>buildPrompt({...item.data,trait:info.trait||'',school:info.school||'',prevRecord:prev1,prevRecord2:prev2,teacherNote:n});
+    let raw=await rvCallAI(mkP(note),6000,150000);
+    raw=await rvRedoIfRepeat(key,raw,item.data,prev1,prev2,n=>rvCallAI(mkP([note,n].join('\n\n')),6000,150000));
     const {body,decisions}=rvSplitDecision(raw);
     const now=rvSub(key);
     const stale=!now||rvStudentSig(now.data)!==sig;
@@ -7200,6 +7254,7 @@ function rvRunChecks(){
     out.nums.push({t:x.replace(/\s+/g,''),s,where:prevT.includes(n)?'지난 기록에만 있음':'제출·메모에 없음'});});});
   // 6) AI 문체 (korean-skills 패턴 + 홍쌤 승인본 데이터) — 2026-10-25
   try{out.style=(typeof aiStyleMarks==='function')?aiStyleMarks(draft):[];}catch(e){out.style=[];}
+  try{out.repeats=rvRepeatCheck(draft,S.sel.data,S.prevData,S.prevData2);}catch(e){out.repeats={copy:[],quote:[]};}
   out.marker=draft.includes(RV_DECISION_MARK)||/\[?선생님\s*판단\s*필요\]?/.test(draft);
   R.checks[key]=out;
 }
@@ -7443,6 +7498,10 @@ function rvColSum(src){
     ${W.length?`<div class="rv-card yel"><div style="font-size:11.5px;font-weight:700;color:#c45400;margin-bottom:4px">⚠️ 생성 전 확인 (${W.length})</div>${W.map(([t,dd])=>`<div class="rv-note"><b style="color:#c45400">${esc(t)}</b> — ${esc(dd)}</div>`).join('')}</div>`:''}
   </div>`;
 }
+function rvRedoWithoutRepeats(){
+  const c=R.checks[R.key];const rp=c&&c.repeats;if(!rp)return;
+  const key=R.key;R.avoid[key]=[...rp.quote,...rp.copy];rvDraft().finally(()=>{delete R.avoid[key];});
+}
 function rvChecksHtml(){
   const key=R.key;const c=R.checks[key];const ai=R.aiChecks[key];const src=rvSources();
   if(!c)return `<div class="rv-note">[검수]를 누르면 규칙 기반 점검 결과가 표시됩니다.</div>`;
@@ -7450,6 +7509,14 @@ function rvChecksHtml(){
   let h='';
   if(c.marker)h+=`<div class="rv-msg err">본문에 '선생님 판단 필요' 표시가 남아 있습니다 — 승인 전에 지우세요.</div>`;
   if(c.qs.length)h+=`<h4>학생 질문 → 답변 여부 (문장 유사도 추정)</h4>`+c.qs.map(q=>row(q.ans?'답변 추정':'답변 못 찾음',q.ans?q.ans.slice(0,140):'(초안에서 대응 문장을 찾지 못함)',`질문: ${esc(q.q)} ${q.ev?rvEvChip(q.ev,src):''}`,q.ans?'y':'n')).join('');
+  const rp=c.repeats||{copy:[],quote:[]},ri=R.repInfo[key];
+  if(rp.copy.length||rp.quote.length){
+    h+=`<h4 style="background:#fff8d6;padding:3px 6px;border-radius:6px">지난주를 되풀이한 문장 ${rp.copy.length+rp.quote.length}개 — 이번 주 제출에 근거 없음</h4>`
+      +rp.quote.map(x=>row('지난주 제출을 이번 주 말처럼',x.s.slice(0,160),`${esc(x.wk)} 학생 제출: ${esc(String(x.prev).slice(0,120))}`,'p')).join('')
+      +rp.copy.map(x=>row('지난 피드백과 거의 같음',x.s.slice(0,160),`${esc(x.wk)} 승인 피드백: ${esc(String(x.prev).slice(0,120))}`,'p')).join('')
+      +`<div class="rv-note">홍쌤이 일부러 이어 가는 지시면 그대로 두셔도 됩니다. 확인 문장으로 바꾸려면 → <button class="rv-btn sm" onclick="rvRedoWithoutRepeats()">이 문장 빼고 다시 만들기</button></div>`;
+  }
+  if(ri)h+=`<div class="rv-note">생성 때 지난주 되풀이 ${ri.before}개가 보여 한 번 다시 만들었습니다(다시 만든 뒤 ${ri.after}개).</div>`;
   if(c.facts.length)h+=`<h4>이번 주 제출에 없는 구체적 사실</h4>`+c.facts.map(f=>row(f.t,f.sent.slice(0,140),{prof:'사전상담 프로필에만 있음',prev:'지난 기록에만 있음',none:'어디에도 근거 없음'}[f.src])).join('');
   if(c.quotes.length)h+=`<h4>지난 기록을 이번 주 발언처럼 인용한 의심 문장</h4>`+c.quotes.map(q=>row(q.lv,q.s.slice(0,160),'이번 주 원문에 대응 표현이 부족함',q.lv==='확실'?'n':'p')).join('');
   if(c.others.length)h+=`<h4>다른 학생 이름 포함</h4>`+c.others.map(o=>row(o.n,o.s.slice(0,140),'의도한 언급(같은 유형 학생 참고 등)이 아니라면 지우세요','p')).join('');
