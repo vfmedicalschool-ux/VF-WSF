@@ -4675,6 +4675,19 @@ async function mtReadExplain(buf){
   const lines=await Promise.race([read,late]);
   return {ex:mtParseExplain(lines),sch:mtParseSchools(lines)};
 }
+// 전과목 생물이 원본 해설지와 번호가 다를 때(7회: 원본 24번 제외) 구성표의 원본 번호로 해설지 단원·주제·출제 학교를 시험 번호에 옮긴다.
+// 번호가 모두 같거나, 원본 번호가 겹치거나, 해설지에 원본 번호가 절반도 없으면 그대로 둔다(6회까지와 같은 결과)
+function mtRenumberExplain(rd,om){
+  const qs=Object.keys(om||{}).map(Number);
+  if(!qs.length||qs.every(q=>om[q]===q))return rd;
+  const origs=qs.map(q=>om[q]);
+  if(new Set(origs).size!==origs.length)return rd;
+  if(origs.filter(o=>rd.ex[o]).length*2<origs.length)return rd;
+  const ex={};qs.forEach(q=>{if(rd.ex[om[q]])ex[q]=rd.ex[om[q]];});
+  let sch=rd.sch;
+  if(sch&&sch.by&&Object.keys(sch.by).length){const by={};qs.forEach(q=>{if(sch.by[om[q]])by[q]=sch.by[om[q]];});sch={...sch,by};}
+  return {ex,sch};
+}
 // 전과목 구간: {"2026-11-01":{"생물":"1-30","화학":"31-40,45-57","유기":"41-44,58-60"}}
 function mtRanges(s){
   const out=[];String(s).split(',').forEach(p=>{const m=p.trim().match(/^(\d+)(?:-(\d+))?$/);if(!m)throw new Error('구간 형식 오류: '+p);for(let i=+m[1];i<=+(m[2]||m[1]);i++)out.push(i);});
@@ -4700,7 +4713,7 @@ function mtParseLayout(rows,fname){
   const head=(rows[0]||[]).map(h=>String(h==null?'':h).trim());
   const qc=['새번호','시험번호','번호'].map(c=>head.indexOf(c)).find(i=>i>=0)??-1,sc=head.indexOf('과목'),uc=head.indexOf('출처_단원'),oc=head.indexOf('출처');   // 3회 구성표는 「번호」
   if(qc<0||sc<0)throw new Error('새번호(시험번호·번호)·과목 열이 없음');
-  const q2s={},units={},schools={},bioSrc=new Set();
+  const q2s={},units={},schools={},bioSrc=new Set(),bioOrig={};
   rows.slice(1).forEach(r=>{
     const q=Number(r&&r[qc]);if(!q)return;
     const sub={'생물':'생물','일반화학':'화학','화학':'화학','유기화학':'유기','유기':'유기'}[String(r[sc]||'').trim()];
@@ -4712,9 +4725,11 @@ function mtParseLayout(rows,fname){
     if(sub==='생물'){   // 생물 출제 학교: 「동덕여대 2026학년도 2번」이면 문항별, 「22회차 원광·조선」처럼 묶여 있으면 출처만
       const bs=String((uc>=0&&r[uc])||(oc>=0&&r[oc])||'').trim(),k=bs.match(/^(\S+?)\s*(\d{4})학년도/)||bs.match(/(\S+대)\s+(\d{4})\s+\d+번/);   // 4회: 「기출N적중400제 19회차 원광대 2026 1번 · 주제」
       if(k)schools[q]=`${k[1]} ${k[2]}`;else if(bs)bioSrc.add(bs);
+      const on=String((oc>=0&&r[oc])||(uc>=0&&r[uc])||'').match(/(\d+)\s*번/);   // 원본 문항 번호(7회: 원본 24번을 빼서 7회 24·25번 = 원본 25·26번)
+      if(on)bioOrig[q]=+on[1];
     }
   });
-  return {date:`${m[1]}-${m[2]}-${m[3]}`,q2s,units,schools,bioSrc:bioSrc.size===1?[...bioSrc][0]:''};
+  return {date:`${m[1]}-${m[2]}-${m[3]}`,q2s,units,schools,bioSrc:bioSrc.size===1?[...bioSrc][0]:'',bioOrig};
 }
 // 문항구성표 시트 「유기_선별7문항」: 재출제 유기 문항의 주제와 처음 풀 때 정답률
 function mtParseReuse(rows){
@@ -4768,7 +4783,7 @@ async function mtWalk(dir,path,out,depth,inAI){
 async function mtScan(){
   if(MT.scanning)return;
   MT.scanning=true;MT.issues=[];render();
-  const tests={},consults={},reuse={},notes={},exRanks={},topics={},pdfs={},layName={},schools={},noOrg={},bioSch={};let sections={},units={};
+  const tests={},consults={},reuse={},notes={},exRanks={},topics={},pdfs={},layName={},schools={},noOrg={},bioSch={},bioOrig={};let sections={},units={};
   try{
     await mtEnsureXLSX();
     for(const d of MT.dirs){
@@ -4788,7 +4803,7 @@ async function mtScan(){
             const lay=mtParseLayout(window.XLSX.utils.sheet_to_json(ws,{header:1,raw:true,defval:null}),f.name);
             if(layName[lay.date]&&layName[lay.date]>f.name)continue;   // 같은 시험의 구성표가 여럿이면 이름이 뒤인 것(_v2 등 새 판)을 쓴다
             layName[lay.date]=f.name;
-            sections[lay.date]=lay.q2s;units[lay.date+'/전과목']=lay.units;schools[lay.date]={by:lay.schools,src:lay.bioSrc};
+            sections[lay.date]=lay.q2s;units[lay.date+'/전과목']=lay.units;schools[lay.date]={by:lay.schools,src:lay.bioSrc};bioOrig[lay.date]=lay.bioOrig;
             const rs=wb.SheetNames.find(n=>/^유기_선/.test(n));   // 1회 「유기_선별7문항」, 2회 「유기_선정8」
             if(rs)reuse[lay.date]=mtParseReuse(window.XLSX.utils.sheet_to_json(wb.Sheets[rs],{header:1,raw:true,defval:null}));else delete reuse[lay.date];
           }catch(e){MT.issues.push(`${f.name}: ${e.message} — 전과목은 총점만 씁니다`);}
@@ -4840,7 +4855,9 @@ async function mtScan(){
       const pf=(t.subject==='생물'||t.subject==='전과목')&&pdfs[t.dir];
       if(!pf)continue;
       try{
-        const rd=await mtReadExplain(await (await pf.handle.getFile()).arrayBuffer()),ex=rd.ex,key=t.date+'/'+t.subject,u={},tp={};
+        let rd=await mtReadExplain(await (await pf.handle.getFile()).arrayBuffer());
+        if(t.subject==='전과목')rd=mtRenumberExplain(rd,bioOrig[t.date]);
+        const ex=rd.ex,key=t.date+'/'+t.subject,u={},tp={};
         if(rd.sch)bioSch[key]=rd.sch;
         Object.entries(ex).forEach(([q,x])=>{u[q]=x.unit;tp[q]=x.topic;});
         units[key]={...u,...(units[key]||{})};topics[key]=tp;
